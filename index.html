@@ -20,6 +20,7 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
 .reader{margin-bottom:20px}.reader h2{font-size:20px}.reader-header{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line)}.reader-controls,.reader-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.reader-controls label{display:flex;align-items:center;gap:5px;font-size:14px;color:var(--muted)}.reader input,.reader select{font:inherit;color:var(--ink);border:1px solid #aac4b3;border-radius:7px;background:#fff;padding:5px 7px}.reader input{width:70px}.reader select:focus-visible{outline:3px solid #a16a18;outline-offset:2px}.reader-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,30%)}.word-pane{padding:18px;min-width:0}.read-status{font-size:14px;font-weight:650;color:var(--green-dark);margin-bottom:10px}.word-pane h3{font-size:clamp(26px,5vw,36px);margin:0;overflow-wrap:anywhere}.pronunciation{font-size:16px;color:var(--muted);margin:3px 0 12px}.word-pane dl{margin:0 0 16px;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:9px 12px}.word-pane dt{font-weight:700;font-size:14px;color:var(--muted);padding-top:2px}.word-pane dd{margin:0;white-space:pre-line;overflow-wrap:anywhere}.reader-actions .primary{background:#236846;color:white}.reader-actions button:disabled{cursor:default}.word-list{border-left:1px solid var(--line);background:#f5faf6;padding:12px;min-width:0}.word-list h3{font-size:14px;margin:0 0 8px;color:var(--muted)}.word-list ol{display:grid;gap:2px;max-height:240px;overflow:auto;margin:0;padding:0;list-style:none}.word-list button{width:100%;text-align:start;color:var(--ink);background:transparent;border:1px solid transparent;border-radius:6px;padding:5px 7px;display:grid;grid-template-columns:40px minmax(0,1fr) max-content;gap:4px}.word-list button:hover,.word-list button[aria-current=true]{background:#e2f1e8;border-color:#c0daca}.word-list button span:first-child,.word-list button span:last-child{font-size:13px;color:var(--muted)}.word-list button span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.word-pages{display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:8px;font-size:13px;color:var(--muted)}
 @media(max-width:640px){.reader-layout{grid-template-columns:1fr}.word-list{border-left:0;border-top:1px solid var(--line)}.word-list ol{max-height:158px}.reader-header,.word-pane{padding:13px 11px}}
 .sync-area{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}.sync-area a{display:inline-block;text-decoration:none}.sync-area .control{font-size:13px}.sync-area input[hidden],.sync-area [hidden]{display:none}
+#pairDialog input{width:100%;font:inherit;border:1px solid #aac4b3;border-radius:7px;padding:7px}#pairDialog p{margin:8px 0}#pairForm label{display:grid;gap:5px;margin:8px 0}#pairDialog .reader-actions{margin-top:8px}
 </style>
 </head>
 <body>
@@ -27,7 +28,7 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
 <main class="wrap">
   <div class="intro"><h1>背词甘特图</h1><p>W06–W15 · 查看词表、记录词号和调整排期。</p></div>
   <nav class="sync-area" aria-label="进度同步">
-    <a class="control" id="cloudLink" href="https://cet-vocab-timeline.sappymusic5.chatgpt.site">跨设备同步</a>
+    <button class="control" id="pairOpen" type="button">跨设备同步</button>
     <button class="control" id="exportProgress" type="button">导出进度</button>
     <button class="control" id="importProgress" type="button">导入进度</button>
     <input id="progressFile" type="file" accept=".json,application/json" hidden>
@@ -84,6 +85,23 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
   <div class="dialog-foot"><button class="primary" type="submit">保存</button></div>
 </form>
 </dialog>
+<dialog id="pairDialog" aria-labelledby="pairTitle">
+  <div class="dialog-head"><h2 id="pairTitle">跨设备同步</h2><button type="button" class="control" id="pairClose">关闭</button></div>
+  <div id="pairControls">
+    <p>在已有进度的设备创建配对码，再在另一台设备输入。</p>
+    <button class="primary" type="button" id="pairCreate">创建配对码</button>
+    <form id="pairForm">
+      <label>已有配对码<input id="pairCode" maxlength="48" autocomplete="off" spellcheck="false" required></label>
+      <button type="submit" class="control">加入同步</button>
+    </form>
+  </div>
+  <div id="pairConnected" hidden>
+    <p>在另一台设备打开本页，输入这个配对码。</p>
+    <input readonly id="pairCodeView" aria-label="当前配对码">
+    <div class="reader-actions"><button type="button" id="pairCopy" class="control">复制配对码</button><button type="button" id="pairDisconnect" class="control">解除此设备配对</button></div>
+  </div>
+  <p id="pairStatus" role="status"></p>
+</dialog>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -96,9 +114,7 @@ const dayParts = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"A
 const today = day([dayParts.year,dayParts.month,dayParts.day].join("-"));
 const storageKey = "cet-vocab-gantt-v1";
 const resumeKey = "cet-vocab-gantt-resume-v1";
-const cloudEnabled = false;
 let savedWeek = null;
-let syncRevision = 0;
 let cursor = 0;
 const defaults = Array.from({length:10},(_,i)=>{
   const goal = i === 9 ? 444 : 445;
@@ -108,7 +124,7 @@ const defaults = Array.from({length:10},(_,i)=>{
   const end = i === 0 ? start : first + Math.floor((cursor-1)/120);
   return {id:i+6,goal,count:0,start,end};
 });
-let tasks = defaults.map(row=>({...row})), selected, begin, finish, busy=false, canWrite=!cloudEnabled, compressed=false, drag=null;
+let tasks = defaults.map(row=>({...row})), selected, begin, finish, busy=false, canWrite=true, compressed=false, drag=null;
 const number = n => n.toLocaleString("zh-CN");
 const week = id => "W" + String(id).padStart(2,"0");
 const percent = (n,d) => (100*n/d).toFixed(1)+"%";
@@ -273,27 +289,187 @@ function parseSnapshot(value){
   }
   return {weeks:value.weeks.map(({id,count})=>({id,count})),resume:getTask(value.resume)?value.resume:null};
 }
-async function cloudRequest(path, data){
-  const options=data===undefined ? {cache:"no-store"} : {
-    method:path.includes("import")?"POST":"PATCH",
-    headers:{"Content-Type":"application/json"},
-    body:JSON.stringify(data),
-  };
-  const response=await fetch(path,options);
-  if(!response.ok)throw new Error("同步失败");
-  const result=await response.json();
-  if(!Array.isArray(result.weeks))throw new Error("进度格式有误");
+const pairEndpoint = "https://cet-vocab-sync.weiweichenyang63.workers.dev";
+const pairKey = "cet-vocab-shared-progress-v1";
+const codePattern = /^[0-9a-f]{32}$/i;
+let devicePair = null;
+
+function normalizeCode(code) {
+  return code.trim().replaceAll("-", "").toLowerCase();
+}
+function newCode() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+function displayCode(code) {
+  return code.match(/.{4}/g).join("-");
+}
+function persistPair(value) {
+  if (value) localStorage.setItem(pairKey, JSON.stringify(value));
+  else localStorage.removeItem(pairKey);
+  devicePair = value;
+}
+function pairSnapshot() {
+  return { weeks:tasks.map(({id,count,start,end})=>({id,count,start,end})), resume:savedWeek };
+}
+function validatePairResult(result) {
+  if (!Array.isArray(result?.weeks) || result.weeks.length !== defaults.length) throw Error("服务器返回的进度不完整");
+  const ids = new Set();
+  for (const row of result.weeks) {
+    const task = getTask(row?.id);
+    if (!task || ids.has(row.id) || !valid({...task,...row})) throw Error("服务器返回的进度无效");
+    ids.add(row.id);
+  }
   return result;
 }
-function applyCloud(result){
-  merge(result.weeks);
-  savedWeek=getTask(result.resume)?result.resume:null;
+function savePairResult(result) {
+  validatePairResult(result);
+  const rows = new Map(result.weeks.map(row => [row.id,row]));
+  persistLocal(defaults.map(task=>({...task,...rows.get(task.id)})), getTask(result.resume)?result.resume:null);
+}
+async function pairRequest(code, method, data) {
+  const response = await fetch(pairEndpoint + "/progress", {
+    method, cache:"no-store", credentials:"omit",
+    headers:{Authorization:"Bearer " + code, ...(data===undefined ? {} : {"Content-Type":"application/json"})},
+    body:data===undefined ? undefined : JSON.stringify(data),
+    signal:AbortSignal.timeout(7000),
+  });
+  const result = await response.json();
+  if (response.status === 409 && result.error === "conflict") return {result:validatePairResult(result), conflicting:true};
+  if (!response.ok) {
+    if (result.error === "unknown_code") throw Error("找不到这组配对码，请核对后再试");
+    throw Error("无法连接同步服务，请稍后重试");
+  }
+  return {result:validatePairResult(result), conflicting:false};
+}
+function syncStatus() {
+  return !devicePair ? "保存在此浏览器" : devicePair.pending.length ? "本机已保存 · 待同步" : "已同步到云端";
+}
+function buildPairChange(before, next, patch) {
+  const row = { id:before.id };
+  if (patch.count !== undefined) {
+    row.count = next.count;
+    if (next.count < before.count) row.previousCount = before.count;
+  }
+  if (patch.start !== undefined || patch.end !== undefined) {
+    Object.assign(row, {start:next.start,end:next.end,previousStart:before.start,previousEnd:before.end});
+  }
+  return row;
+}
+function queuePair(changes, resume) {
+  if (devicePair && changes.length) persistPair({...devicePair,pending:[...devicePair.pending,{changes,resume}]});
+}
+async function syncPair() {
+  const pair = devicePair;
+  if (!pair) return;
+  $("saveStatus").textContent = "同步中…";
+  let result, conflicting = false;
+  while (devicePair.pending.length) {
+    const outcome = await pairRequest(pair.code,"PATCH",devicePair.pending[0]);
+    result = outcome.result;
+    conflicting ||= outcome.conflicting;
+    const remaining = devicePair.pending.slice(1);
+    if (!remaining.length) savePairResult(result);
+    persistPair({...devicePair,pending:remaining});
+  }
+  if (!result) {
+    result = (await pairRequest(pair.code,"GET")).result;
+    savePairResult(result);
+  }
+  $("saveStatus").textContent = syncStatus();
+  if (conflicting) message("另一台设备已修改同一项，已保留云端记录。可查看后重新编辑。",true);
+  return conflicting;
+}
+async function refreshPair(reopen = false) {
+  if (!devicePair || busy || drag || $("editor").open || $("pairDialog").open || document.activeElement?.matches("input, select")) return;
+  const before = savedWeek;
+  const numberBefore = current().count;
+  busy = true;
+  try {
+    await syncPair();
+    render();
+    if (reopen && (before !== savedWeek || numberBefore !== current().count)) resumeWord();
+  } catch {
+    $("saveStatus").textContent = devicePair.pending.length ? "本机已保存 · 待同步" : "云端暂未连接";
+  } finally {
+    busy = false;
+    renderSummary();
+  }
+}
+function pairDialogState() {
+  $("pairControls").hidden = Boolean(devicePair);
+  $("pairConnected").hidden = !devicePair;
+  $("pairCodeView").value = devicePair ? displayCode(devicePair.code) : "";
+}
+function setupPair() {
+  const dialog = $("pairDialog"), status = $("pairStatus");
+  $("pairOpen").onclick = () => {
+    pairDialogState();
+    status.textContent = "";
+    dialog.showModal();
+  };
+  $("pairClose").onclick = () => dialog.close();
+  async function configure(code, create) {
+    if (busy || devicePair) return;
+    busy = true;
+    status.textContent = create ? "正在创建配对…" : "正在连接…";
+    try {
+      let {result} = await pairRequest(code,create?"POST":"GET",create?pairSnapshot():undefined);
+      if (!create) {
+        const remote = new Map(result.weeks.map(row => [row.id,row.count]));
+        const changes = tasks.filter(row => row.count > remote.get(row.id)).map(({id,count})=>({id,count}));
+        if (changes.length) {
+          const resume = changes.some(row=>row.id===savedWeek)?savedWeek:null;
+          ({result}=await pairRequest(code,"PATCH",{changes,resume}));
+        }
+      }
+      savePairResult(result);
+      persistPair({code,pending:[]});
+      $("saveStatus").textContent = syncStatus();
+      pairDialogState();
+      status.textContent = "配对成功。请在另一台设备输入下方配对码。";
+      render();
+      resumeWord();
+    } catch (error) {
+      status.textContent = error.message || "配对失败，请稍后重试。";
+    } finally {
+      busy = false;
+      renderSummary();
+    }
+  }
+  $("pairCreate").onclick = () => configure(newCode(),true);
+  $("pairForm").onsubmit = event => {
+    event.preventDefault();
+    const code = normalizeCode($("pairCode").value);
+    if (!codePattern.test(code)) { status.textContent = "请粘贴完整的配对码。"; return; }
+    configure(code,false);
+  };
+  $("pairCopy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($("pairCodeView").value);
+      status.textContent = "已复制配对码，请只分享给自己的设备。";
+    } catch {
+      $("pairCodeView").select();
+      status.textContent = "请手动复制选中的配对码。";
+    }
+  };
+  $("pairDisconnect").onclick = () => {
+    if (busy) return;
+    if (devicePair?.pending.length) {status.textContent = "还有待同步进度，请联网同步后再解除配对。";return;}
+    persistPair(null);
+    $("saveStatus").textContent = syncStatus();
+    pairDialogState();
+    status.textContent = "此设备已解除配对。";
+  };
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshPair(true);});
+  window.addEventListener("online",()=>refreshPair(true));
+  window.addEventListener("focus",()=>refreshPair(true));
 }
 function persistLocal(updated,position){
   // Keep the original array format so existing progress and schedule data reopen intact.
   localStorage.setItem(storageKey,JSON.stringify(updated));
   try {
-    if(position!==null)localStorage.setItem(resumeKey,String(position));
+    if(position===null)localStorage.removeItem(resumeKey);
+    else localStorage.setItem(resumeKey,String(position));
   } catch {
     // The progress array has been saved even if the resume hint was unavailable.
   }
@@ -304,68 +480,45 @@ async function save(id,patch){
   const before=getTask(id), next={...before,...patch};
   if(!canWrite||busy||!valid(next))return false;
   if(!Object.keys(patch).length)return true;
-  busy=true;syncRevision++;renderSummary();
+  busy=true;
+  renderSummary();
   $("saveStatus").textContent="保存中…";
   try{
-    if(cloudEnabled)applyCloud(await cloudRequest("/api/progress?v=2",{id,...patch}));
-    else persistLocal(tasks.map(t=>t.id===id?next:t),patch.count===undefined?savedWeek:id);
-    $("saveStatus").textContent=cloudEnabled?"已同步到云端":"已保存到此浏览器";
-    message(week(id)+" 已更新");
-    return true;
+    persistLocal(tasks.map(t=>t.id===id?next:t),patch.count===undefined?savedWeek:id);
+    queuePair([buildPairChange(before,next,patch)],patch.count===undefined?null:id);
   }catch{
     $("saveStatus").textContent="保存失败";
-    message("这次更新未确认，请重试。",true);
-    return false;
+    message("请检查浏览器的保存空间后重试。",true);
+    busy=false;render();return false;
+  }
+  try{
+    const conflict=await syncPair();
+    $("saveStatus").textContent=syncStatus();
+    if(!conflict)message(week(id)+" 已更新");
+    return !conflict;
+  }catch{
+    $("saveStatus").textContent="本机已保存 · 待同步";
+    message("进度已保存在本机，联网后会重试。");
+    return true;
   }finally{
     busy=false;render();
   }
 }
-async function load(){
+function load(){
   try{
-    if(cloudEnabled) {
-      // Imports are merged on the server and are safe to retry.
-      if(location.hash.startsWith("#progress=")){
-        let incoming;
-        try { incoming=parseSnapshot(JSON.parse(decodeURIComponent(location.hash.slice(10)))); }
-        catch { history.replaceState(null,"",location.pathname+location.search); }
-        if(incoming){
-          applyCloud(await cloudRequest("/api/progress/import",incoming));
-          history.replaceState(null,"",location.pathname+location.search);
-          message("已合并原网页的背词进度。");
-        }else applyCloud(await cloudRequest("/api/progress?v=2"));
-      }else applyCloud(await cloudRequest("/api/progress?v=2"));
-    }else{
-      merge(JSON.parse(localStorage.getItem(storageKey)||"[]"));
-      const position=Number(localStorage.getItem(resumeKey));
-      savedWeek=getTask(position)?position:null;
-    }
-    canWrite=true;
-    $("saveStatus").textContent=cloudEnabled?"已同步到云端":"保存在此浏览器";
+    merge(JSON.parse(localStorage.getItem(storageKey)||"[]"));
+    const position=Number(localStorage.getItem(resumeKey));
+    savedWeek=getTask(position)?position:null;
+    const stored=JSON.parse(localStorage.getItem(pairKey)||"null");
+    if(stored && codePattern.test(stored.code) && Array.isArray(stored.pending))devicePair=stored;
+    $("saveStatus").textContent=devicePair?"检查云端进度…":syncStatus();
     render();
   }catch{
     $("saveStatus").textContent="读取失败";
     message("暂时无法读取进度，请刷新网页重试。",true);
   }
 }
-async function refreshCloud(){
-  if(!canWrite||busy||drag||$("editor").open||document.activeElement?.matches("input, select"))return;
-  const started=syncRevision;
-  try{
-    const latest=await cloudRequest("/api/progress?v=2");
-    if(busy||started!==syncRevision||drag||$("editor").open||document.activeElement?.matches("input, select"))return;
-    applyCloud(latest);
-    render();
-  }catch{
-    $("saveStatus").textContent="云端暂未连接";
-  }
-}
 function setupTransfer(){
-  const sync=$("cloudLink");
-  sync.hidden=cloudEnabled;
-  if(!cloudEnabled) sync.onclick=()=>{
-    const payload=learnSnapshot();
-    sync.hash=payload.weeks.length?"progress="+encodeURIComponent(JSON.stringify(payload)):"";
-  };
   $("exportProgress").onclick=()=>{
     const url=URL.createObjectURL(new Blob([JSON.stringify(learnSnapshot())],{type:"application/json"}));
     const link=element("a","");
@@ -380,18 +533,16 @@ function setupTransfer(){
     event.target.value="";
     if(!file||busy||!canWrite)return;
     busy=true;
-    syncRevision++;
     try{
       if(file.size>8192)throw new Error("文件过大");
       const data=parseSnapshot(JSON.parse(await file.text()));
-      if(cloudEnabled)applyCloud(await cloudRequest("/api/progress/import",data));
-      else{
-        const ahead=data.weeks.filter(({id,count})=>count>getTask(id).count);
-        const counts=new Map(ahead.map(({id,count})=>[id,count]));
-        const position=counts.has(data.resume)?data.resume:savedWeek;
-        persistLocal(tasks.map(t=>counts.has(t.id)?{...t,count:counts.get(t.id)}:t),position);
-      }
-      $("saveStatus").textContent=cloudEnabled?"已同步到云端":"已保存到此浏览器";
+      const ahead=data.weeks.filter(({id,count})=>count>getTask(id).count);
+      const counts=new Map(ahead.map(({id,count})=>[id,count]));
+      const position=counts.has(data.resume)?data.resume:savedWeek;
+      persistLocal(tasks.map(t=>counts.has(t.id)?{...t,count:counts.get(t.id)}:t),position);
+      queuePair(ahead,counts.has(data.resume)?data.resume:null);
+      try { await syncPair(); } catch { $("saveStatus").textContent="本机已保存 · 待同步"; }
+      $("saveStatus").textContent=syncStatus();
       render();
       resumeWord();
       message("进度已合并，取各周较大的词号。");
@@ -399,7 +550,6 @@ function setupTransfer(){
       message("导入失败，请选择本站导出的进度文件后重试。",true);
     }finally{busy=false;renderSummary();}
   };
-  if(cloudEnabled)document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshCloud();});
 }
 $("quick").addEventListener("submit",async event=>{
   event.preventDefault();
@@ -545,10 +695,11 @@ function setupReader(){
   resumeWord();
 }
 render();
-load().then(()=>{
-  setupReader();
-  setupTransfer();
-});
+load();
+setupReader();
+setupTransfer();
+setupPair();
+refreshPair(true);
 </script>
 </body>
 </html>
