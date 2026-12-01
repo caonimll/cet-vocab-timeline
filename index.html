@@ -21,6 +21,14 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
 @media(max-width:640px){.reader-layout{grid-template-columns:1fr}.word-list{border-left:0;border-top:1px solid var(--line)}.word-list ol{max-height:158px}.reader-header,.word-pane{padding:13px 11px}}
 .sync-area{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}.sync-area a{display:inline-block;text-decoration:none}.sync-area .control{font-size:13px}.sync-area input[hidden],.sync-area [hidden]{display:none}
 #pairDialog input{width:100%;font:inherit;border:1px solid #aac4b3;border-radius:7px;padding:7px}#pairDialog p{margin:8px 0}#pairForm label{display:grid;gap:5px;margin:8px 0}#pairDialog .reader-actions{margin-top:8px}
+.word-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}.word-heading>div{min-width:0}.word-heading .pronunciation{margin-bottom:0}.speak-word{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;flex:none}.speak-word[aria-pressed=true]{background:#daeee3;border-color:#81ae94}.speech-status:empty{display:none}.speech-status{color:var(--muted);font-size:14px;margin-top:10px}.word-list summary{cursor:pointer;color:var(--ink);padding:4px 0 10px;font-size:14px;font-weight:700}.word-list details:not([open]) summary{padding-bottom:4px}
+@media(min-width:641px){.word-list summary{cursor:pointer}}
+@media(max-width:640px){
+  .top>div,.wrap{padding-inline:12px}.wrap{padding-bottom:max(24px,env(safe-area-inset-bottom))}.overview{margin-bottom:14px}.sync-area .control,.entry button,.controls .control{min-height:40px}.entry{gap:8px}.entry form{gap:6px}.entry input{font-size:16px;min-height:40px;width:63px}
+  .reader{overflow:clip}.reader-header{display:block;padding:13px 12px}.reader-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-top:10px}.reader-controls label{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px}.reader-controls input,.reader-controls select{width:100%;min-width:0;min-height:44px;font-size:16px}.reader-controls button,.reader-actions button,.word-pages button{min-height:44px}
+  .word-pane{padding:14px 12px 0}.word-heading{gap:8px}.word-pane h3{font-size:32px;line-height:1.2}.word-pane dl{display:block;margin-bottom:12px}.word-pane dt{margin-top:12px}.word-pane dd{margin-top:2px;font-size:16px;line-height:1.6}
+  .word-pane .reader-actions{position:sticky;bottom:0;z-index:4;display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:6px;padding:9px 0 max(9px,env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line)}.word-pane .reader-actions button{padding-inline:5px;font-size:14px;white-space:nowrap}.word-pane .notice{min-height:0;padding-bottom:8px}.word-list summary{min-height:42px;line-height:30px;padding-block:3px}.word-list button{min-height:42px}.chart-scroll{max-width:100%}dialog{max-height:90dvh;overflow:auto}
+}
 </style>
 </head>
 <body>
@@ -52,6 +60,7 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
       <div class="word-pane">
         <p class="read-status" id="readStatus" aria-live="polite"></p>
         <div id="wordContent"></div>
+        <p id="speechStatus" class="speech-status" role="status"></p>
         <div class="reader-actions">
           <button class="control" type="button" id="previousWord">上一词</button>
           <button class="control" type="button" id="nextWord">下一词</button>
@@ -60,13 +69,14 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
         <div class="notice" id="readerNotice" role="status"></div>
       </div>
       <aside class="word-list" aria-labelledby="wordListTitle">
-        <h3 id="wordListTitle">本周单词</h3>
+        <details id="wordListDetails" open><summary id="wordListTitle">本周单词</summary>
         <ol id="wordList"></ol>
         <div class="word-pages">
           <button class="control" type="button" id="prevPage" aria-label="上一页词表">上一页</button>
           <span id="pageLabel"></span>
           <button class="control" type="button" id="nextPage" aria-label="下一页词表">下一页</button>
         </div>
+        </details>
       </aside>
     </div>
   </section>
@@ -586,6 +596,48 @@ $("zoom").onclick=()=>{
 const wordCache=new Map();
 const pageSize=20;
 let reading=null, readingVersion=0;
+const speech = window.speechSynthesis;
+const speechSupported = Boolean(speech && window.SpeechSynthesisUtterance);
+let speaking = null;
+function endPronunciation() {
+  if (!speaking) return;
+  const previous = speaking;
+  speaking = null;
+  speech.cancel();
+  previous.button.textContent = "发音";
+  previous.button.setAttribute("aria-pressed","false");
+  previous.button.setAttribute("aria-label","播放 "+previous.text+" 的发音");
+}
+function pronounce(text, button) {
+  const sameWord = speaking?.text === text;
+  endPronunciation();
+  $("speechStatus").textContent = "";
+  if (sameWord) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voices = speech.getVoices();
+  const english = voices.find(voice => /^en[-_]US$/i.test(voice.lang) && voice.localService)
+    ?? voices.find(voice => /^en[-_]US$/i.test(voice.lang))
+    ?? voices.find(voice => /^en(?:[-_]|$)/i.test(voice.lang));
+  utterance.lang = english?.lang ?? "en-US";
+  if (english) utterance.voice = english;
+  utterance.rate = 0.9;
+  const finish = (error) => {
+    if (speaking?.utterance !== utterance) return;
+    const active = speaking.button;
+    speaking = null;
+    active.textContent = "发音";
+    active.setAttribute("aria-pressed","false");
+    active.setAttribute("aria-label","播放 "+text+" 的发音");
+    if (error) $("speechStatus").textContent = "无法播放发音，请检查设备是否启用了英语语音。";
+  };
+  utterance.onend = () => finish(false);
+  utterance.onerror = () => finish(true);
+  speaking = {text,button,utterance};
+  button.textContent = "停止";
+  button.setAttribute("aria-pressed","true");
+  button.setAttribute("aria-label","停止发音");
+  try { speech.speak(utterance); } catch { finish(true); }
+}
 function renderReader(){
   const {id,index,list}=reading;
   const task=getTask(id);
@@ -613,7 +665,22 @@ function renderReader(){
   for(const [label,value] of [["释义",definition],["词组",phrases],["例句",usage]]){
     if(value)explanation.append(element("dt","",label),element("dd","",value.replace(/ {2,}/g,"\n")));
   }
-  content.replaceChildren(element("h3","",name),element("p","pronunciation",phonetic?"/"+phonetic+"/":""),explanation);
+  const heading=element("div","word-heading"), title=element("div","");
+  const word=element("h3","",name);
+  word.lang="en";
+  title.append(word);
+  if(phonetic)title.append(element("p","pronunciation","/"+phonetic+"/"));
+  const playing=speaking?.text===name;
+  const play=element("button","control speak-word",playing?"停止":"发音");
+  play.type="button";
+  play.disabled=!speechSupported;
+  play.setAttribute("aria-label",playing?"停止发音":"播放 "+name+" 的发音");
+  play.setAttribute("aria-pressed",String(playing));
+  play.onclick=()=>pronounce(name,play);
+  if(playing)speaking.button=play;
+  if(!speechSupported)$("speechStatus").textContent="当前浏览器不支持语音播放，可查看音标。";
+  heading.append(title,play);
+  content.replaceChildren(heading,explanation);
   const firstIndex=Math.floor((index-1)/pageSize)*pageSize;
   const rows=list.slice(firstIndex,firstIndex+pageSize).map(([term],i)=>{
     const n=firstIndex+i+1;
@@ -633,6 +700,8 @@ function renderReader(){
 async function showWord(id,index){
   const task=getTask(id);
   if(!task||!Number.isInteger(index))return;
+  endPronunciation();
+  $("speechStatus").textContent="";
   const version=++readingVersion;
   reading={id,index:clamp(index,1,task.goal),list:wordCache.get(id)};
   $("readerNotice").textContent="";
@@ -667,6 +736,13 @@ function navigatePage(step){
   showWord(id,(Math.floor((index-1)/pageSize)+step)*pageSize+1);
 }
 function setupReader(){
+  const wordList=$("wordListDetails");
+  wordList.open=!matchMedia("(max-width: 640px)").matches;
+  wordList.addEventListener("toggle",()=>{
+    if(!wordList.open)return;
+    const list=$("wordList"), row=list.querySelector('[aria-current="true"]')?.parentElement;
+    if(row&&list.firstElementChild)list.scrollTop=Math.max(0,row.offsetTop-list.firstElementChild.offsetTop-55);
+  });
   for(const task of tasks){
     const option=element("option","",week(task.id));
     option.value=task.id;
