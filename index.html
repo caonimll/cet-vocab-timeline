@@ -19,12 +19,19 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
 @media(max-width:640px){:root{--label:91px;--day:29px}.wrap{padding-top:23px}.overview{grid-template-columns:1fr 1fr;gap:8px;margin-top:16px}.card{padding:10px 12px}.entry{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center}.headcell,.rowlabel{padding-inline:7px}.rowlabel span{font-size:11px}.toolbar,.notes{padding-inline:11px}.top>div{height:54px}.brand{font-size:14px}}
 .reader{margin-bottom:20px}.reader h2{font-size:20px}.reader-header{display:flex;justify-content:space-between;flex-wrap:wrap;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line)}.reader-controls,.reader-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.reader-controls label{display:flex;align-items:center;gap:5px;font-size:14px;color:var(--muted)}.reader input,.reader select{font:inherit;color:var(--ink);border:1px solid #aac4b3;border-radius:7px;background:#fff;padding:5px 7px}.reader input{width:70px}.reader select:focus-visible{outline:3px solid #a16a18;outline-offset:2px}.reader-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(210px,30%)}.word-pane{padding:18px;min-width:0}.read-status{font-size:14px;font-weight:650;color:var(--green-dark);margin-bottom:10px}.word-pane h3{font-size:clamp(26px,5vw,36px);margin:0;overflow-wrap:anywhere}.pronunciation{font-size:16px;color:var(--muted);margin:3px 0 12px}.word-pane dl{margin:0 0 16px;display:grid;grid-template-columns:max-content minmax(0,1fr);gap:9px 12px}.word-pane dt{font-weight:700;font-size:14px;color:var(--muted);padding-top:2px}.word-pane dd{margin:0;white-space:pre-line;overflow-wrap:anywhere}.reader-actions .primary{background:#236846;color:white}.reader-actions button:disabled{cursor:default}.word-list{border-left:1px solid var(--line);background:#f5faf6;padding:12px;min-width:0}.word-list h3{font-size:14px;margin:0 0 8px;color:var(--muted)}.word-list ol{display:grid;gap:2px;max-height:240px;overflow:auto;margin:0;padding:0;list-style:none}.word-list button{width:100%;text-align:start;color:var(--ink);background:transparent;border:1px solid transparent;border-radius:6px;padding:5px 7px;display:grid;grid-template-columns:40px minmax(0,1fr) max-content;gap:4px}.word-list button:hover,.word-list button[aria-current=true]{background:#e2f1e8;border-color:#c0daca}.word-list button span:first-child,.word-list button span:last-child{font-size:13px;color:var(--muted)}.word-list button span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.word-pages{display:flex;justify-content:space-between;align-items:center;gap:4px;margin-top:8px;font-size:13px;color:var(--muted)}
 @media(max-width:640px){.reader-layout{grid-template-columns:1fr}.word-list{border-left:0;border-top:1px solid var(--line)}.word-list ol{max-height:158px}.reader-header,.word-pane{padding:13px 11px}}
+.sync-area{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}.sync-area a{display:inline-block;text-decoration:none}.sync-area .control{font-size:13px}.sync-area input[hidden],.sync-area [hidden]{display:none}
 </style>
 </head>
 <body>
 <header class="top"><div><div class="brand"><span class="mark" aria-hidden="true">✓</span> 四级词汇</div><div class="save" id="saveStatus" role="status">读取进度…</div></div></header>
 <main class="wrap">
   <div class="intro"><h1>背词甘特图</h1><p>W06–W15 · 查看词表、记录词号和调整排期。</p></div>
+  <nav class="sync-area" aria-label="进度同步">
+    <a class="control" id="cloudLink" href="https://cet-vocab-timeline.sappymusic5.chatgpt.site">跨设备同步</a>
+    <button class="control" id="exportProgress" type="button">导出进度</button>
+    <button class="control" id="importProgress" type="button">导入进度</button>
+    <input id="progressFile" type="file" accept=".json,application/json" hidden>
+  </nav>
   <section class="overview" aria-label="背词概况">
     <div class="card"><div class="kicker">总进度 <span id="totalPercent"></span></div><div id="total" class="value">—</div><div class="meter" role="progressbar" aria-label="总进度" aria-valuemin="0" aria-valuemax="100"><div></div></div></div>
     <div class="card"><div class="kicker">剩余待过</div><div id="remaining" class="value">—</div></div>
@@ -88,6 +95,10 @@ const first = day("2026-12-01"), last = day("2027-01-02");
 const dayParts = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date()).map(part=>[part.type,part.value]));
 const today = day([dayParts.year,dayParts.month,dayParts.day].join("-"));
 const storageKey = "cet-vocab-gantt-v1";
+const resumeKey = "cet-vocab-gantt-resume-v1";
+const cloudEnabled = false;
+let savedWeek = null;
+let syncRevision = 0;
 let cursor = 0;
 const defaults = Array.from({length:10},(_,i)=>{
   const goal = i === 9 ? 444 : 445;
@@ -97,13 +108,21 @@ const defaults = Array.from({length:10},(_,i)=>{
   const end = i === 0 ? start : first + Math.floor((cursor-1)/120);
   return {id:i+6,goal,count:0,start,end};
 });
-let tasks = defaults.map(row=>({...row})), selected, begin, finish, busy=false, canWrite=true, compressed=false, drag=null;
+let tasks = defaults.map(row=>({...row})), selected, begin, finish, busy=false, canWrite=!cloudEnabled, compressed=false, drag=null;
 const number = n => n.toLocaleString("zh-CN");
 const week = id => "W" + String(id).padStart(2,"0");
 const percent = (n,d) => (100*n/d).toFixed(1)+"%";
 const dateLabel = d => iso(d).slice(5).split("-").map(Number).join("/");
 const getTask = id => tasks.find(t=>t.id===id);
-const current = () => tasks.find(t=>t.count<t.goal) ?? tasks.at(-1);
+function current(){
+  const position=getTask(savedWeek);
+  if(position){
+    if(position.count<position.goal)return position;
+    const next=tasks.find(task=>task.id>position.id&&task.count<task.goal);
+    if(next)return next;
+  }
+  return tasks.find(task=>task.count<task.goal)??tasks.at(-1);
+}
 const element = (tag,className,value) => {
   const node = document.createElement(tag);
   node.className=className;
@@ -240,17 +259,57 @@ function endDrag(event){
   if(start!==task.start||end!==task.end) save(task.id,{start,end});
   else message("");
 }
+function learnSnapshot(){
+  const weeks=tasks.filter(task=>task.count>0).map(({id,count})=>({id,count}));
+  return {weeks,resume:savedWeek};
+}
+function parseSnapshot(value){
+  if(!value||!Array.isArray(value.weeks)||value.weeks.length>defaults.length)throw new Error("格式错误");
+  const ids=new Set();
+  for(const {id,count} of value.weeks){
+    const task=getTask(id);
+    if(!task||ids.has(id)||!Number.isInteger(count)||count<0||count>task.goal)throw new Error("无效进度");
+    ids.add(id);
+  }
+  return {weeks:value.weeks.map(({id,count})=>({id,count})),resume:getTask(value.resume)?value.resume:null};
+}
+async function cloudRequest(path, data){
+  const options=data===undefined ? {cache:"no-store"} : {
+    method:path.includes("import")?"POST":"PATCH",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify(data),
+  };
+  const response=await fetch(path,options);
+  if(!response.ok)throw new Error("同步失败");
+  const result=await response.json();
+  if(!Array.isArray(result.weeks))throw new Error("进度格式有误");
+  return result;
+}
+function applyCloud(result){
+  merge(result.weeks);
+  savedWeek=getTask(result.resume)?result.resume:null;
+}
+function persistLocal(updated,position){
+  // Keep the original array format so existing progress and schedule data reopen intact.
+  localStorage.setItem(storageKey,JSON.stringify(updated));
+  try {
+    if(position!==null)localStorage.setItem(resumeKey,String(position));
+  } catch {
+    // The progress array has been saved even if the resume hint was unavailable.
+  }
+  tasks=updated;
+  savedWeek=position;
+}
 async function save(id,patch){
   const before=getTask(id), next={...before,...patch};
   if(!canWrite||busy||!valid(next))return false;
   if(!Object.keys(patch).length)return true;
-  busy=true;renderSummary();
+  busy=true;syncRevision++;renderSummary();
   $("saveStatus").textContent="保存中…";
   try{
-    const updated=tasks.map(t=>t.id===id?next:t);
-    localStorage.setItem(storageKey,JSON.stringify(updated));
-    tasks=updated;
-    $("saveStatus").textContent="已保存到此浏览器";
+    if(cloudEnabled)applyCloud(await cloudRequest("/api/progress?v=2",{id,...patch}));
+    else persistLocal(tasks.map(t=>t.id===id?next:t),patch.count===undefined?savedWeek:id);
+    $("saveStatus").textContent=cloudEnabled?"已同步到云端":"已保存到此浏览器";
     message(week(id)+" 已更新");
     return true;
   }catch{
@@ -261,15 +320,86 @@ async function save(id,patch){
     busy=false;render();
   }
 }
-function load(){
+async function load(){
   try{
-    merge(JSON.parse(localStorage.getItem(storageKey)||"[]"));
-    $("saveStatus").textContent="保存在此浏览器";
+    if(cloudEnabled) {
+      // Imports are merged on the server and are safe to retry.
+      if(location.hash.startsWith("#progress=")){
+        let incoming;
+        try { incoming=parseSnapshot(JSON.parse(decodeURIComponent(location.hash.slice(10)))); }
+        catch { history.replaceState(null,"",location.pathname+location.search); }
+        if(incoming){
+          applyCloud(await cloudRequest("/api/progress/import",incoming));
+          history.replaceState(null,"",location.pathname+location.search);
+          message("已合并原网页的背词进度。");
+        }else applyCloud(await cloudRequest("/api/progress?v=2"));
+      }else applyCloud(await cloudRequest("/api/progress?v=2"));
+    }else{
+      merge(JSON.parse(localStorage.getItem(storageKey)||"[]"));
+      const position=Number(localStorage.getItem(resumeKey));
+      savedWeek=getTask(position)?position:null;
+    }
+    canWrite=true;
+    $("saveStatus").textContent=cloudEnabled?"已同步到云端":"保存在此浏览器";
     render();
   }catch{
     $("saveStatus").textContent="读取失败";
     message("暂时无法读取进度，请刷新网页重试。",true);
   }
+}
+async function refreshCloud(){
+  if(!canWrite||busy||drag||$("editor").open||document.activeElement?.matches("input, select"))return;
+  const started=syncRevision;
+  try{
+    const latest=await cloudRequest("/api/progress?v=2");
+    if(busy||started!==syncRevision||drag||$("editor").open||document.activeElement?.matches("input, select"))return;
+    applyCloud(latest);
+    render();
+  }catch{
+    $("saveStatus").textContent="云端暂未连接";
+  }
+}
+function setupTransfer(){
+  const sync=$("cloudLink");
+  sync.hidden=cloudEnabled;
+  if(!cloudEnabled) sync.onclick=()=>{
+    const payload=learnSnapshot();
+    sync.hash=payload.weeks.length?"progress="+encodeURIComponent(JSON.stringify(payload)):"";
+  };
+  $("exportProgress").onclick=()=>{
+    const url=URL.createObjectURL(new Blob([JSON.stringify(learnSnapshot())],{type:"application/json"}));
+    const link=element("a","");
+    link.href=url;
+    link.download="cet-progress.json";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  $("importProgress").onclick=()=>$("progressFile").click();
+  $("progressFile").onchange=async event=>{
+    const file=event.target.files[0];
+    event.target.value="";
+    if(!file||busy||!canWrite)return;
+    busy=true;
+    syncRevision++;
+    try{
+      if(file.size>8192)throw new Error("文件过大");
+      const data=parseSnapshot(JSON.parse(await file.text()));
+      if(cloudEnabled)applyCloud(await cloudRequest("/api/progress/import",data));
+      else{
+        const ahead=data.weeks.filter(({id,count})=>count>getTask(id).count);
+        const counts=new Map(ahead.map(({id,count})=>[id,count]));
+        const position=counts.has(data.resume)?data.resume:savedWeek;
+        persistLocal(tasks.map(t=>counts.has(t.id)?{...t,count:counts.get(t.id)}:t),position);
+      }
+      $("saveStatus").textContent=cloudEnabled?"已同步到云端":"已保存到此浏览器";
+      render();
+      resumeWord();
+      message("进度已合并，取各周较大的词号。");
+    }catch{
+      message("导入失败，请选择本站导出的进度文件后重试。",true);
+    }finally{busy=false;renderSummary();}
+  };
+  if(cloudEnabled)document.addEventListener("visibilitychange",()=>{if(!document.hidden)refreshCloud();});
 }
 $("quick").addEventListener("submit",async event=>{
   event.preventDefault();
@@ -415,8 +545,10 @@ function setupReader(){
   resumeWord();
 }
 render();
-load();
-setupReader();
+load().then(()=>{
+  setupReader();
+  setupTransfer();
+});
 </script>
 </body>
 </html>
