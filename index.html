@@ -29,6 +29,8 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
   .word-pane{padding:14px 12px 0}.word-heading{gap:8px}.word-pane h3{font-size:32px;line-height:1.2}.word-pane dl{display:block;margin-bottom:12px}.word-pane dt{margin-top:12px}.word-pane dd{margin-top:2px;font-size:16px;line-height:1.6}
   .word-pane .reader-actions{position:sticky;bottom:0;z-index:4;display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:6px;padding:9px 0 max(9px,env(safe-area-inset-bottom));background:#fff;border-top:1px solid var(--line)}.word-pane .reader-actions button{padding-inline:5px;font-size:14px;white-space:nowrap}.word-pane .notice{min-height:0;padding-bottom:8px}.word-list summary{min-height:42px;line-height:30px;padding-block:3px}.word-list button{min-height:42px}.chart-scroll{max-width:100%}dialog{max-height:90dvh;overflow:auto}
 }
+.vocab-search{padding:12px 18px;border-bottom:1px solid var(--line)}.vocab-search form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.vocab-search input{width:100%;min-height:44px;min-width:0;padding:7px 11px;font:inherit;font-size:16px;border:1px solid #aac4b3;border-radius:7px;background:#fff;color:var(--ink)}.vocab-search .control{min-height:44px;padding-inline:13px}.vocab-search p{font-size:14px;color:var(--muted);margin:8px 0}.vocab-search p:empty{display:none}.vocab-search ol{list-style:none;margin:0;padding:0;max-height:300px;overflow-y:auto;overscroll-behavior:contain}.vocab-search li+li{border-top:1px solid var(--line)}.vocab-search li button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:2px 8px;align-items:center;min-height:48px;background:#fff;text-align:left;border:0;border-radius:7px;padding:7px 6px;color:var(--ink)}.vocab-search li button:hover{background:#ebf5ee}.result-gloss{grid-column:1/-1;overflow-wrap:anywhere;color:var(--muted);font-size:14px}.result-location{font-size:13px;color:var(--muted)}#moreVocab{margin-top:7px}.vocab-search [hidden]{display:none}
+@media(max-width:640px){.vocab-search{padding-inline:12px}}
 </style>
 </head>
 <body>
@@ -55,6 +57,15 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
         <button class="control" type="submit">跳转</button>
         <button class="control" type="button" id="resumeWord">继续上次</button>
       </form>
+    </div>
+    <div class="vocab-search">
+      <form id="searchVocab" role="search" aria-label="搜索四级词表">
+        <input id="vocabQuery" type="search" aria-label="英文单词或中文释义" placeholder="搜索英文单词或中文释义" enterkeyhint="search" maxlength="80" autocomplete="off">
+        <button class="control" type="submit">搜索</button>
+      </form>
+      <p id="vocabSearchStatus" role="status"></p>
+      <ol id="vocabMatches" aria-label="词条搜索结果" hidden></ol>
+      <button id="moreVocab" class="control" type="button" hidden>显示更多</button>
     </div>
     <div class="reader-layout">
       <div class="word-pane">
@@ -697,6 +708,96 @@ function renderReader(){
   const currentRow=$("wordList").querySelector('[aria-current="true"]')?.parentElement;
   if(currentRow)$("wordList").scrollTop=Math.max(0,currentRow.offsetTop-rows[0].offsetTop-65);
 }
+const wordRequests=new Map();
+function loadWordWeek(id){
+  if(wordCache.has(id))return Promise.resolve(wordCache.get(id));
+  if(!wordRequests.has(id)){
+    const task=getTask(id);
+    const request=(async()=>{
+      const response=await fetch("./words/"+week(id)+".json");
+      if(!response.ok)throw new Error("Unable to load week");
+      const list=await response.json();
+      if(!Array.isArray(list)||list.length!==task.goal||!list.every(row=>Array.isArray(row)&&row.length===5&&row.every(value=>typeof value==="string")))throw new Error("Invalid word list");
+      wordCache.set(id,list);
+      return list;
+    })().finally(()=>wordRequests.delete(id));
+    wordRequests.set(id,request);
+  }
+  return wordRequests.get(id);
+}
+function normalizeSearch(value){
+  return value.normalize("NFKC").trim().toLowerCase().replace(/\s+/g," ");
+}
+function rankWord(name,definition,query){
+  const word=normalizeSearch(name);
+  if(word===query)return 0;
+  if(word.startsWith(query))return 1;
+  if(word.includes(query))return 2;
+  return normalizeSearch(definition).includes(query)?3:-1;
+}
+function setupWordSearch(){
+  const input=$("vocabQuery"), status=$("vocabSearchStatus"), list=$("vocabMatches"), more=$("moreVocab");
+  let generation=0, matches=[], shown=0;
+  function clear(){
+    matches=[];shown=0;
+    list.replaceChildren();
+    list.hidden=true;more.hidden=true;
+  }
+  function showMore(){
+    const batch=matches.slice(shown,shown+20);
+    for(const {id,index,name,definition} of batch){
+      const row=element("li",""), button=element("button","");
+      button.type="button";
+      const title=element("strong","",name);
+      title.lang="en";
+      button.append(title,element("span","result-location",week(id)+" · 第 "+index+" 词"),element("span","result-gloss",definition));
+      button.onclick=async()=>{
+        const pending=showWord(id,index);
+        const version=readingVersion;
+        await pending;
+        if(version!==readingVersion)return;
+        const heading=$("wordContent").querySelector("h3");
+        if(!heading)return;
+        heading.tabIndex=-1;
+        heading.focus();
+      };
+      row.append(button);list.append(row);
+    }
+    shown+=batch.length;
+    if(shown>20)list.children[shown-batch.length]?.firstElementChild?.focus();
+    list.hidden=!shown;
+    more.hidden=shown>=matches.length;
+  }
+  more.onclick=showMore;
+  input.addEventListener("input",()=>{
+    generation++;
+    clear();status.textContent="";
+  });
+  $("searchVocab").onsubmit=async event=>{
+    event.preventDefault();
+    const query=normalizeSearch(input.value);
+    const version=++generation;
+    clear();
+    if(!query){status.textContent="请输入要搜索的单词或释义。";return;}
+    status.textContent="正在搜索全词表…";
+    const ids=tasks.map(task=>task.id);
+    const weeks=await Promise.allSettled(ids.map(loadWordWeek));
+    if(version!==generation)return;
+    let unavailable=0;
+    for(const [offset,result] of weeks.entries()){
+      if(result.status==="rejected"){unavailable++;continue;}
+      for(const [i,[name,,definition]] of result.value.entries()){
+        const rank=rankWord(name,definition,query);
+        if(rank>=0)matches.push({id:ids[offset],index:i+1,name,definition,rank});
+      }
+    }
+    matches.sort((a,b)=>a.rank-b.rank);
+    const summary=matches.length?"找到 "+matches.length+" 个词条。":"没有找到匹配词条。";
+    status.textContent=unavailable===ids.length?"词表暂时无法加载，请重试。":
+      summary+(unavailable?" 部分周次加载失败，再点搜索可重试。":"");
+    showMore();
+  };
+}
 async function showWord(id,index){
   const task=getTask(id);
   if(!task||!Number.isInteger(index))return;
@@ -708,11 +809,7 @@ async function showWord(id,index){
   renderReader();
   if(reading.list)return;
   try{
-    const response=await fetch("./words/"+week(id)+".json");
-    if(!response.ok)throw new Error("Unable to load week");
-    const list=await response.json();
-    if(!Array.isArray(list)||list.length!==task.goal||!list.every(row=>Array.isArray(row)&&row.length===5&&row.every(value=>typeof value==="string")))throw new Error("Invalid word list");
-    wordCache.set(id,list);
+    const list=await loadWordWeek(id);
     if(version!==readingVersion)return;
     reading.list=list;
   }catch{
@@ -773,6 +870,7 @@ function setupReader(){
 render();
 load();
 setupReader();
+setupWordSearch();
 setupTransfer();
 setupPair();
 refreshPair(true);
