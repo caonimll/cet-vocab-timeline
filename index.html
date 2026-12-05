@@ -31,6 +31,8 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
 }
 .vocab-search{padding:12px 18px;border-bottom:1px solid var(--line)}.vocab-search form{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}.vocab-search input{width:100%;min-height:44px;min-width:0;padding:7px 11px;font:inherit;font-size:16px;border:1px solid #aac4b3;border-radius:7px;background:#fff;color:var(--ink)}.vocab-search .control{min-height:44px;padding-inline:13px}.vocab-search p{font-size:14px;color:var(--muted);margin:8px 0}.vocab-search p:empty{display:none}.vocab-search ol{list-style:none;margin:0;padding:0;max-height:300px;overflow-y:auto;overscroll-behavior:contain}.vocab-search li+li{border-top:1px solid var(--line)}.vocab-search li button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:2px 8px;align-items:center;min-height:48px;background:#fff;text-align:left;border:0;border-radius:7px;padding:7px 6px;color:var(--ink)}.vocab-search li button:hover{background:#ebf5ee}.result-gloss{grid-column:1/-1;overflow-wrap:anywhere;color:var(--muted);font-size:14px}.result-location{font-size:13px;color:var(--muted)}#moreVocab{margin-top:7px}.vocab-search [hidden]{display:none}
 @media(max-width:640px){.vocab-search{padding-inline:12px}}
+.study-card{margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:10px;background:#f5faf6}.study-card h4{margin:0 0 7px;font-size:15px}.study-card p{margin:6px 0;font-size:14px;color:var(--muted)}.study-card [hidden]{display:none}.study-marks{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.study-marks .control,.study-related button,.studied-details button{min-height:44px}.study-related{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:5px;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr))}.study-related button,.studied-details li button{width:100%;text-align:start}.study-related small{display:block;color:var(--muted);font-size:12px}.studied-details{border-bottom:1px solid var(--line);padding:10px 18px;font-size:14px}.studied-details summary{cursor:pointer;padding:5px 0}.studied-details ol{max-height:210px;overflow:auto;list-style:none;padding:0;margin:8px 0;display:grid;gap:4px;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}.studied-details [hidden]{display:none}.study-status{font-weight:600}
+@media(max-width:640px){.studied-details{padding-inline:12px}}
 </style>
 </head>
 <body>
@@ -67,11 +69,28 @@ dialog{border:1px solid var(--line);border-radius:15px;padding:20px;width:min(42
       <ol id="vocabMatches" aria-label="词条搜索结果" hidden></ol>
       <button id="moreVocab" class="control" type="button" hidden>显示更多</button>
     </div>
+    <details class="studied-details" id="studiedDetails">
+      <summary id="studiedSummary">已背单词</summary>
+      <p id="studiedEmpty">单独标记背过的词会出现在这里。</p>
+      <ol id="studiedWords" aria-label="已背单词列表"></ol>
+      <button class="control" id="moreStudied" type="button" hidden>显示更多</button>
+    </details>
     <div class="reader-layout">
       <div class="word-pane">
         <p class="read-status" id="readStatus" aria-live="polite"></p>
         <div id="wordContent"></div>
         <p id="speechStatus" class="speech-status" role="status"></p>
+        <section class="study-card" id="wordStudy" aria-label="单词记忆与联背" hidden>
+          <div class="study-marks">
+            <button class="control" id="studyWord" type="button" aria-pressed="false">标记已背</button>
+            <p id="studyStatus" class="study-status" role="status"></p>
+          </div>
+          <p id="wordFormation" hidden></p>
+          <div id="relatedGroup" hidden>
+            <h4>相关词</h4>
+            <ol class="study-related" id="relatedWords"></ol>
+          </div>
+        </section>
         <div class="reader-actions">
           <button class="control" type="button" id="previousWord">上一词</button>
           <button class="control" type="button" id="nextWord">下一词</button>
@@ -298,7 +317,7 @@ function endDrag(event){
 }
 function learnSnapshot(){
   const weeks=tasks.filter(task=>task.count>0).map(({id,count})=>({id,count}));
-  return {weeks,resume:savedWeek};
+  return {weeks,resume:savedWeek,studied:[...studied.values()]};
 }
 function parseSnapshot(value){
   if(!value||!Array.isArray(value.weeks)||value.weeks.length>defaults.length)throw new Error("格式错误");
@@ -555,17 +574,21 @@ function setupTransfer(){
     if(!file||busy||!canWrite)return;
     busy=true;
     try{
-      if(file.size>8192)throw new Error("文件过大");
-      const data=parseSnapshot(JSON.parse(await file.text()));
+      if(file.size>600000)throw new Error("文件过大");
+      const incoming=JSON.parse(await file.text());
+      const data=parseSnapshot(incoming);
+      const imported=validateStudied(incoming.studied);
       const ahead=data.weeks.filter(({id,count})=>count>getTask(id).count);
       const counts=new Map(ahead.map(({id,count})=>[id,count]));
       const position=counts.has(data.resume)?data.resume:savedWeek;
       persistLocal(tasks.map(t=>counts.has(t.id)?{...t,count:counts.get(t.id)}:t),position);
+      if(imported.size)writeStudied(new Map([...studied,...imported]));
       queuePair(ahead,counts.has(data.resume)?data.resume:null);
       try { await syncPair(); } catch { $("saveStatus").textContent="本机已保存 · 待同步"; }
       $("saveStatus").textContent=syncStatus();
       render();
       resumeWord();
+      renderStudiedList();
       message("进度已合并，取各周较大的词号。");
     }catch{
       message("导入失败，请选择本站导出的进度文件后重试。",true);
@@ -649,6 +672,103 @@ function pronounce(text, button) {
   button.setAttribute("aria-label","停止发音");
   try { speech.speak(utterance); } catch { finish(true); }
 }
+let wordStudyData={};
+function loadWordStudy(){
+  fetch("./word-study.json").then(response=>{
+    if(!response.ok)throw new Error("无法读取联背资料");
+    return response.json();
+  }).then(data=>{
+    wordStudyData=data;
+    if(reading?.list)renderWordStudy(reading.id,reading.index,reading.list[reading.index-1][0]);
+  }).catch(()=>{
+    const hint=$("wordFormation");
+    if(!reading?.list)return;
+    hint.hidden=false;
+    hint.textContent="联背资料暂未加载，刷新网页可重试。";
+  });
+}
+const studiedKey="cet-vocab-individual-marks-v1";
+const wordKey=word=>normalizeSearch(word);
+let studied=new Map(), shownStudied=24;
+function validateStudied(rows){
+  if(rows===undefined)return new Map();
+  if(!Array.isArray(rows)||rows.length>4449)throw new Error("标记格式错误");
+  const result=new Map();
+  for(const row of rows){
+    if(!row||typeof row.name!=="string"||!row.name.trim()||row.name.length>100
+      ||!Number.isInteger(row.index)||row.index<1||row.index>(getTask(row.id)?.goal??0))throw new Error("标记无效");
+    result.set(wordKey(row.name),{name:row.name,id:row.id,index:row.index});
+  }
+  return result;
+}
+function writeStudied(next){
+  localStorage.setItem(studiedKey,JSON.stringify([...next.values()]));
+  studied=next;
+}
+function studyLabel(name,id,index){
+  if(studied.has(wordKey(name)))return "已背";
+  return index<=getTask(id).count?"可能已背":"未标记";
+}
+async function goToStudyWord(id,index){
+  const pending=showWord(id,index), version=readingVersion;
+  await pending;
+  if(version!==readingVersion)return;
+  const heading=$("wordContent").querySelector("h3");
+  if(!heading)return;
+  heading.tabIndex=-1;
+  heading.focus();
+}
+function studyLink(id,index,name,detail){
+  const li=element("li",""), button=element("button","control",name);
+  button.type="button";
+  button.onclick=()=>goToStudyWord(id,index);
+  if(detail)button.append(element("small","",detail));
+  li.append(button);
+  return li;
+}
+function renderStudiedList(){
+  const records=[...studied.values()].reverse();
+  $("studiedSummary").textContent="已背单词（"+records.length+"）";
+  $("studiedEmpty").hidden=Boolean(records.length);
+  $("studiedWords").replaceChildren(...records.slice(0,shownStudied).map(({id,index,name})=>studyLink(id,index,name)));
+  $("moreStudied").hidden=shownStudied>=records.length;
+}
+function renderWordStudy(id,index,name){
+  const button=$("studyWord"), label=studyLabel(name,id,index);
+  const checked=label==="已背";
+  button.textContent=checked?"取消已背":"标记已背";
+  button.setAttribute("aria-pressed",String(checked));
+  $("studyStatus").textContent=label==="可能已背"?"可能已背 · 在顺序进度内":label;
+  const [hint,related]=Object.hasOwn(wordStudyData,wordKey(name))?wordStudyData[wordKey(name)]:["",[]];
+  $("wordFormation").hidden=!hint;
+  $("wordFormation").textContent=hint?"构词或辨析 · "+hint:"";
+  $("relatedGroup").hidden=!related.length;
+  $("relatedWords").replaceChildren(...related.map(([otherId,otherIndex,otherName,type])=>
+    studyLink(otherId,otherIndex,otherName,type+" · "+studyLabel(otherName,otherId,otherIndex))));
+}
+function setupStudy(){
+  try{studied=validateStudied(JSON.parse(localStorage.getItem(studiedKey)||"[]"));}
+  catch{message("暂时无法读取本机的已背标记。",true);}
+  renderStudiedList();
+  $("moreStudied").onclick=()=>{
+    shownStudied+=24;
+    renderStudiedList();
+    const firstNew=$("studiedWords").children[shownStudied-24]?.firstElementChild;
+    firstNew?.focus();
+  };
+  $("studyWord").onclick=()=>{
+    const {id,index,list}=reading;
+    const name=list[index-1][0], key=wordKey(name), updated=new Map(studied);
+    if(updated.has(key))updated.delete(key);
+    else updated.set(key,{id,index,name});
+    try{writeStudied(updated);}
+    catch{$("studyStatus").textContent="无法保存标记，请检查浏览器存储。";return;}
+    renderReader();
+    renderStudiedList();
+    $("studyWord").focus({preventScroll:true});
+  };
+}
+
 function renderReader(){
   const {id,index,list}=reading;
   const task=getTask(id);
@@ -666,12 +786,14 @@ function renderReader(){
   $("markWord").textContent=index<=task.count?"已记到此词":"背到这里";
   $("pageLabel").textContent=list ? Math.ceil(index/pageSize)+" / "+Math.ceil(task.goal/pageSize) : "";
   const content=$("wordContent");
+  $("wordStudy").hidden=!list;
   if(!list){
     content.replaceChildren(element("p","pronunciation",reading.failed?"暂时无法读取本周词表，点击「跳转」重试。":"正在读取本周词表…"));
     $("wordList").replaceChildren();
     return;
   }
   const [name,phonetic,definition,phrases,usage]=list[index-1];
+  renderWordStudy(id,index,name);
   const explanation=element("dl","");
   for(const [label,value] of [["释义",definition],["词组",phrases],["例句",usage]]){
     if(value)explanation.append(element("dt","",label),element("dd","",value.replace(/ {2,}/g,"\n")));
@@ -698,8 +820,8 @@ function renderReader(){
     const row=element("li",""), button=element("button","");
     button.type="button";
     if(index===n)button.setAttribute("aria-current","true");
-    button.setAttribute("aria-label","第 "+n+" 词 "+term+(n<=task.count?"，已记录":""));
-    button.append(element("span","",String(n)),element("span","",term),element("span","",n<=task.count?"✓":""));
+    button.setAttribute("aria-label","第 "+n+" 词 "+term+("。"+studyLabel(term,id,n)));
+    button.append(element("span","",String(n)),element("span","",term),element("span","",studied.has(wordKey(term))?"✓":n<=task.count?"·":""));
     button.onclick=()=>showWord(id,n);
     row.append(button);
     return row;
@@ -776,6 +898,7 @@ function setupWordSearch(){
   $("searchVocab").onsubmit=async event=>{
     event.preventDefault();
     const query=normalizeSearch(input.value);
+    const lookup=query==="princpal"?"principal":query;
     const version=++generation;
     clear();
     if(!query){status.textContent="请输入要搜索的单词或释义。";return;}
@@ -787,14 +910,14 @@ function setupWordSearch(){
     for(const [offset,result] of weeks.entries()){
       if(result.status==="rejected"){unavailable++;continue;}
       for(const [i,[name,,definition]] of result.value.entries()){
-        const rank=rankWord(name,definition,query);
+        const rank=rankWord(name,definition,lookup);
         if(rank>=0)matches.push({id:ids[offset],index:i+1,name,definition,rank});
       }
     }
     matches.sort((a,b)=>a.rank-b.rank);
     const summary=matches.length?"找到 "+matches.length+" 个词条。":"没有找到匹配词条。";
     status.textContent=unavailable===ids.length?"词表暂时无法加载，请重试。":
-      summary+(unavailable?" 部分周次加载失败，再点搜索可重试。":"");
+      (lookup!==query?"按 principal 搜索。":"")+summary+(unavailable?" 部分周次加载失败，再点搜索可重试。":"");
     showMore();
   };
 }
@@ -869,8 +992,10 @@ function setupReader(){
 }
 render();
 load();
+setupStudy();
 setupReader();
 setupWordSearch();
+loadWordStudy();
 setupTransfer();
 setupPair();
 refreshPair(true);
